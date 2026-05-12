@@ -1,0 +1,82 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: pai_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app}
+      POSTGRES_DB: ${POSTGRES_DB:-assistant}
+    ports:
+      - "5433:5432"
+    volumes:
+      - pai_pgdata:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-app} -d ${POSTGRES_DB:-assistant}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: pai_app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD:-app}@db:5432/${POSTGRES_DB:-assistant}
+      BROWSER_SERVICE_URL: http://browser_service:8001
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./app:/code/app:ro
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: pai_web
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://app:8000
+      WEB_PASSWORD: ${WEB_PASSWORD:-change-me-personal}
+      JWT_SECRET: ${WEB_JWT_SECRET:-dev-secret-change-me}
+      NODE_ENV: production
+    ports:
+      - "3000:3000"
+    depends_on:
+      - app
+
+  browser_service:
+    build:
+      context: ./browser_service
+      dockerfile: Dockerfile
+    container_name: pai_browser
+    restart: unless-stopped
+    # env_file pass tất cả .env vars (kể cả 9ROUTER_API_KEY) → Pydantic AliasChoices pick up
+    env_file: .env
+    environment:
+      SERVICE_TOKEN: ${BROWSER_SERVICE_TOKEN:-change-me-to-random-string}
+      STORAGE_DIR: /data/storage_state
+      HEADLESS: ${BROWSER_HEADLESS:-true}
+      DEFAULT_TIMEOUT_MS: ${BROWSER_DEFAULT_TIMEOUT_MS:-20000}
+      MAX_TEXT_CHARS: ${BROWSER_MAX_TEXT_CHARS:-12000}
+      BROWSE_LLM_MODEL: ${BROWSE_LLM_MODEL:-google/gemini-2.0-flash-001}
+      BROWSE_MAX_STEPS: ${BROWSE_MAX_STEPS:-15}
+      BROWSE_USE_VISION: ${BROWSE_USE_VISION:-false}
+      BROWSE_TIMEOUT_SEC: ${BROWSE_TIMEOUT_SEC:-300}
+    ports:
+      - "8001:8001"
+    volumes:
+      - browser_storage:/data/storage_state
+    # Chromium cần shared memory lớn (default 64MB nhỏ → SIGSEGV)
+    shm_size: 2gb
+
+volumes:
+  pai_pgdata:
+  browser_storage:
